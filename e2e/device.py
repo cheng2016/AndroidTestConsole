@@ -388,6 +388,41 @@ class Device:
         self.adb.shell("am", "force-stop", package)
         self.invalidate()
 
+    def kill_monkey(self) -> int:
+        killed = 0
+        pids: list[str] = []
+        try:
+            pids = [p for p in self.adb.shell("pidof", "com.android.commands.monkey", timeout=8).split() if p.isdigit()]
+        except Exception:
+            pids = []
+        if not pids:
+            try:
+                out = self.adb.shell("ps", "-A", timeout=10)
+            except Exception:
+                out = ""
+            for line in out.splitlines():
+                if "com.android.commands.monkey" in line or re.search(r"\bmonkey\b", line):
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        pids.append(parts[1])
+                    elif parts and parts[0].isdigit():
+                        pids.append(parts[0])
+        for pid in dict.fromkeys(pids):
+            try:
+                self.adb.shell("kill", "-9", pid, timeout=8)
+                killed += 1
+            except Exception:
+                pass
+        for args in (
+            ("pkill", "-9", "-f", "com.android.commands.monkey"),
+            ("pkill", "-9", "monkey"),
+        ):
+            try:
+                self.adb.shell(*args, timeout=8)
+            except Exception:
+                pass
+        return killed
+
     def keep_awake(self) -> None:
         try:
             self._old_timeout = self.adb.shell("settings", "get", "system", "screen_off_timeout").strip()

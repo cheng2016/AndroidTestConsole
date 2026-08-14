@@ -114,9 +114,22 @@ def run_monkey(
         daemon=True,
     )
     guard.start()
+    def _stop_remote() -> None:
+        n = device.kill_monkey()
+        if n:
+            log(f"已杀掉平板上的 Monkey 进程（{n}）")
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
     while True:
         if stop.is_set() or (deadline and time.time() >= deadline):
-            proc.terminate()
+            _stop_remote()
             log("已停止 Monkey" if stop.is_set() else "本轮已到时长，结束 Monkey")
             break
         line = proc.stdout.readline()
@@ -134,6 +147,8 @@ def run_monkey(
             log(f"Monkey：{line[:240]}")
         elif line.startswith("arg:") or line.startswith("Events injected"):
             log(line)
+    if stop.is_set() or (deadline and time.time() >= deadline):
+        _stop_remote()
     code = proc.poll()
     log(f"Monkey 结束（code={code}）")
     return max(emitted, count if code == 0 else emitted)

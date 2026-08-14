@@ -68,6 +68,7 @@ class Job:
         self.started_at = time.time()
         self.max_minutes = float(body.max_minutes or 0)
         self.deadline = None if self.max_minutes <= 0 else self.started_at + self.max_minutes * 60
+        self.device: Optional[Device] = None
 
     def start(self) -> None:
         self.thread.start()
@@ -112,6 +113,7 @@ class Job:
             serial = serials[0]
             self.log(f"设备 {serial}")
             device = Device(serial=serial, log=self.log)
+            self.device = device
             device.keep_awake()
             self.log("已保持屏幕常亮，并隐藏系统栏，避免随机点到 Home 回桌面")
             remember_package(self.package)
@@ -226,6 +228,12 @@ class Job:
             if guard:
                 guard.set()
             if device:
+                try:
+                    n = device.kill_monkey()
+                    if n:
+                        self.log(f"收尾：已杀掉平板上残留的 Monkey（{n}）")
+                except Exception:
+                    pass
                 try:
                     device.restore_awake()
                 except Exception:
@@ -356,7 +364,16 @@ def api_stop() -> dict[str, Any]:
     with _lock:
         if _job and _job.status == "running":
             _job.stop.set()
-            _job.log("正在停止…")
+            _job.log("正在停止，并杀掉平板上的 Monkey…")
+            if _job.device:
+                try:
+                    n = _job.device.kill_monkey()
+                    if n:
+                        _job.log(f"已杀掉平板上的 Monkey 进程（{n}）")
+                    else:
+                        _job.log("已发送停止，正在确认平板上的 Monkey 已退出")
+                except Exception as exc:
+                    _job.log(f"杀 Monkey 失败：{exc}")
             return {"ok": True}
     return {"ok": False, "error": "没有运行中的任务"}
 
