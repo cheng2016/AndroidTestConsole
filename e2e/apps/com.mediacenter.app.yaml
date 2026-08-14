@@ -1,0 +1,143 @@
+package: com.mediacenter.app
+name: 媒体中心
+launch: com.mediacenter.app/.MainActivity
+permissions:
+  grant:
+  - android.permission.READ_MEDIA_IMAGES
+  - android.permission.READ_MEDIA_VIDEO
+  - android.permission.READ_MEDIA_AUDIO
+  - android.permission.READ_EXTERNAL_STORAGE
+  appops:
+  - MANAGE_EXTERNAL_STORAGE
+skip_texts:
+- 删除
+- 确定删除
+- 移动到
+- 卸载
+- 清空数据
+run_checklist: true
+features:
+- name: 侧栏-内部存储
+  steps:
+  - click_text: 内部存储
+  - wait: 1
+- name: 侧栏-最近
+  steps:
+  - click_text: 最近
+  - skip_if_text: 还没有最近打开的文件
+- name: 侧栏-收藏
+  steps:
+  - click_text: 收藏
+  - skip_if_text: 还没有收藏的文件
+- name: 侧栏-搜索
+  steps:
+  - click_text: 搜索
+  - click_id: searchInput
+  - type:
+      id: searchInput
+      text: a
+  - wait: 1
+- name: 打开图片
+  steps:
+  - click_text: 图片
+  - skip_if_text: 还没有图片
+  - click_id: name
+  - assert_activity: ImageViewer
+  - swipe: left
+  - back: 1
+- name: 打开视频
+  steps:
+  - click_text: 视频
+  - skip_if_text: 还没有视频
+  - click_id: name
+  - assert_activity: VideoPlayer
+  - wait: 1
+  - back: 1
+- name: 打开音乐
+  steps:
+  - click_text: 音乐
+  - skip_if_text: 暂无音乐文件
+  - click_id: name
+  - assert_activity: AudioPlayer
+  - click_id: buttonPlay
+  - wait: 1
+  - back: 1
+- name: 打开网页
+  steps:
+  - click_text: 网页
+  - skip_if_text: 暂无网页文件
+  - click_id: name
+  - assert_activity: WebViewer
+  - wait: 1
+  - back: 1
+- name: 打开文本
+  steps:
+  - click_text: 文本
+  - skip_if_text: 暂无文本文件
+  - click_id: name
+  - assert_activity: TextViewer
+  - back: 1
+- name: 打开电子书
+  steps:
+  - click_text: 电子书
+  - skip_if_text: 暂无 PDF 或电子书
+  - click_id: name
+  - wait: 2
+  - back: 1
+- name: 打开压缩包
+  steps:
+  - click_text: 压缩包
+  - skip_if_text: 暂无压缩包
+  - click_id: name
+  - wait: 1
+  - back: 1
+- name: 安装包列表
+  steps:
+  - click_text: 安装包
+  - skip_if_text: 暂无安装包
+- name: 排序菜单
+  steps:
+  - click_id: buttonSort
+  - wait: 0.5
+  - back: 1
+- name: 侧栏开关
+  steps:
+  - click_id: buttonToggleSidebar
+  - wait: 0.4
+  - click_id: buttonToggleSidebar
+- name: 文件操作-进入文件夹
+  steps:
+  - click_text: 内部存储
+  - wait: 1
+  - skip_if_text: 还没有文件夹
+  - click_id: name
+  - wait: 1
+  - skip_if_not_id: buttonCreate
+- name: 文件操作-新建文本
+  steps:
+  - skip_if_not_id: buttonCreate
+  - click_id: buttonCreate
+  - click_text: 新建文本
+  - wait: 0.5
+  - set_text: e2e_op.txt
+  - click_text: 确定
+  - wait: 1
+  - assert_text: e2e_op.txt
+- name: 文件操作-收藏
+  steps:
+  - skip_if_not_text: e2e_op.txt
+  - long_click: e2e_op.txt
+  - wait: 0.4
+  - click_text: 收藏
+  - wait: 0.6
+- name: 文件操作-重命名
+  steps:
+  - skip_if_not_text: e2e_op.txt
+  - long_click: e2e_op.txt
+  - wait: 0.4
+  - click_text: 重命名
+  - wait: 0.4
+  - set_text: e2e_op_renamed.txt
+  - click_text: 确定
+  - wait: 1
+  - assert_text: e2e_op_renamed.txt

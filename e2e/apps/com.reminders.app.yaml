@@ -1,0 +1,15 @@
+package: com.reminders.app
+name: com.reminders.app
+launch: ''
+permissions:
+  grant: []
+  appops: []
+skip_texts:
+- 删除
+- 卸载
+- 格式化
+- 恢复出厂
+- 清空数据
+- 同意付款
+run_checklist: true
+features: []

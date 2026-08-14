@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>安卓测试台</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="top">
+    <div>
+      <h1>安卓测试台</h1>
+      <p class="sub">独立工具，可测任意已装 App。选 App · 三种模式 · 崩溃自动归类。手机用 scrcpy 投屏即可。</p>
+    </div>
+    <div id="deviceBar" class="device-bar warn">正在检测 ADB…</div>
+  </header>
+
+  <main>
+    <section class="card">
+      <div class="row between">
+        <h2>设备和应用</h2>
+        <button type="button" id="btnRefresh" class="ghost">刷新</button>
+      </div>
+      <div class="app-pick">
+        <label>包名或应用名
+          <input type="text" id="pkgInput" list="pkgHistory" placeholder="输入包名，如 com.mediacenter.app，或输入应用名过滤" autocomplete="off" spellcheck="false" />
+          <datalist id="pkgHistory"></datalist>
+        </label>
+        <label>匹配结果
+          <select id="appSelect"><option value="">先连接手机</option></select>
+        </label>
+      </div>
+      <p class="hint" id="appHint">应用多时可直接敲包名，不必在列表里翻。</p>
+      <div id="recentPkgs" class="recent"></div>
+    </section>
+
+    <section class="card">
+      <h2>测试模式</h2>
+      <div class="modes">
+        <label class="mode">
+          <input type="radio" name="mode" value="full" checked />
+          <span>
+            <strong>自定义全场景</strong>
+            在目标 App 里把每条操作链走一遍：点击、长按、上下左右滑动、输入。出应用立刻拉回。
+          </span>
+        </label>
+        <label class="mode">
+          <input type="radio" name="mode" value="monkey" />
+          <span>
+            <strong>Monkey</strong>
+            系统自带的随机压测：只在你选的这一个 App 里乱点、乱滑，用来砸崩溃。不保证每个按钮都点到。
+          </span>
+        </label>
+        <label class="mode">
+          <input type="radio" name="mode" value="hybrid" />
+          <span>
+            <strong>交叉运行</strong>
+            每扫完一屏立刻打一段 Monkey，再把新界面交回遍历。
+          </span>
+        </label>
+      </div>
+      <div class="params">
+        <label>测试时长
+          <span class="duration">
+            <input type="number" id="durationValue" value="20" min="0" max="999" />
+            <select id="durationUnit">
+              <option value="min" selected>分钟</option>
+              <option value="hour">小时</option>
+              <option value="day">天</option>
+            </select>
+          </span>
+        </label>
+        <label class="full-only">先跑清单
+          <select id="runChecklist">
+            <option value="1" selected>是</option>
+            <option value="0">否，直接遍历</option>
+          </select>
+        </label>
+        <label class="full-only">文件操作
+          <select id="allowFileOps">
+            <option value="1" selected>测新建/收藏/重命名（不删、不移动）</option>
+            <option value="0">不测文件改动</option>
+          </select>
+        </label>
+        <label>点击速度
+          <select id="clickSpeed">
+            <option value="0">极快（0ms）</option>
+            <option value="20" selected>很快（20ms）</option>
+            <option value="50">快（50ms）</option>
+            <option value="120">中（120ms）</option>
+          </select>
+        </label>
+        <label class="full-only">每页列表入口
+          <select id="listLimit">
+            <option value="0">全部不同项都点</option>
+            <option value="20">最多 20 个</option>
+            <option value="40" selected>最多 40 个</option>
+            <option value="80">最多 80 个</option>
+          </select>
+        </label>
+        <label class="monkey-only">每轮事件
+          <input type="number" id="monkeyCount" value="1000" min="50" max="2000" />
+        </label>
+        <label class="hybrid-only">每屏 Monkey
+          <input type="number" id="burst" value="40" min="5" max="500" />
+        </label>
+        <label class="monkey-hybrid">节流 ms
+          <input type="number" id="throttle" value="300" min="0" max="2000" />
+        </label>
+        <label class="monkey-only">遇到崩溃
+          <select id="ignoreCrashes">
+            <option value="1" selected>记下后继续</option>
+            <option value="0">停下</option>
+          </select>
+        </label>
+      </div>
+      <div class="presets" id="durationPresets">
+        <button type="button" data-v="20" data-u="min">20分钟</button>
+        <button type="button" data-v="1" data-u="hour">1小时</button>
+        <button type="button" data-v="8" data-u="hour">8小时</button>
+        <button type="button" data-v="1" data-u="day">1天</button>
+        <button type="button" data-v="3" data-u="day">3天</button>
+        <button type="button" data-v="7" data-u="day">7天</button>
+        <button type="button" data-v="0" data-u="min">不限</button>
+      </div>
+      <p class="hint" id="durationHint">三种模式都按此时长跑。选「天」可连测好几天；「不限」一直跑到你点停止。Monkey 按每轮事件循环，不再跑完一轮就停。</p>
+    </section>
+
+    <section class="card" id="checklistCard">
+      <div class="row between">
+        <h2>测试清单 <small>按提示写，保存后下次还在</small></h2>
+        <div class="row">
+          <button type="button" id="btnAddFeature" class="ghost">加功能</button>
+          <button type="button" id="btnSave">保存清单</button>
+        </div>
+      </div>
+      <p class="hint" id="stepHint">步骤类型：点击屏幕上能看到的文字、控件 ID、断言打开了哪个界面。空状态用「若出现文案则跳过」。</p>
+      <div id="features"></div>
+    </section>
+
+    <section class="card actions">
+      <button type="button" id="btnStart" class="primary">开始测试</button>
+      <button type="button" id="btnStop" class="danger" disabled>停止</button>
+      <span id="runState" class="state">待命</span>
+    </section>
+
+    <section class="split">
+      <div class="card">
+        <h2>实时日志</h2>
+        <pre id="log" class="log"></pre>
+      </div>
+      <div class="card">
+        <h2>问题总账 <small>崩溃 / ANR 可点开预览日志</small></h2>
+        <div id="bugs" class="bugs">选一个 App 后显示归类结果。</div>
+      </div>
+    </section>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>
