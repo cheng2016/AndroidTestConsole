@@ -66,7 +66,8 @@ echo [3/3] 启动服务，3 秒后打开浏览器...
 echo 地址: http://127.0.0.1:8765
 echo 关掉本窗口即停止。
 echo.
-start "" /b cmd /c "timeout /t 3 /nobreak >nul & start http://127.0.0.1:8765"
+rem server.py opens the browser itself. Avoid spawning another cmd.exe that can
+rem outlive this console and make shutdown diagnostics ambiguous.
 "%VENV_PY%" "%~dp0e2e\server.py"
 set ERR=%ERRORLEVEL%
 echo 服务已退出 code=%ERR% >> "%LOG%"

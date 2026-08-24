@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 import json
+import atexit
+import ctypes
+import os
+import signal
 import sys
 import threading
 import time
@@ -21,6 +25,7 @@ TESTS = ROOT.parent
 REPORTS = TESTS / "reports"
 WEB = ROOT / "web"
 RECENT_PATH = TESTS / "recent_packages.json"
+LIFECYCLE_LOG = TESTS / "last-run.log"
 sys.path.insert(0, str(ROOT))
 
 from crawler import crawl  # noqa: E402
@@ -51,6 +56,158 @@ def format_duration(minutes: float) -> str:
 app = FastAPI(title="Android E2E Console")
 _lock = threading.Lock()
 _job: Optional["Job"] = None
+_shutdown_requested = threading.Event()
+_watchdog_stop = threading.Event()
+_uvicorn_server = None
+_console_handler_ref = None
+_lifecycle_lock = threading.Lock()
+
+
+def lifecycle_log(message: str) -> None:
+    """Write shutdown/startup diagnostics somewhere that survives a closed CMD."""
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    line = f"[{now}] [server pid={os.getpid()} ppid={os.getppid()}] {message}"
+    try:
+        with _lifecycle_lock:
+            with LIFECYCLE_LOG.open("a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+    except Exception:
+        # Logging must never prevent the service from shutting down.
+        pass
+    try:
+        print(line, flush=True)
+    except Exception:
+        # Closing a console can invalidate stdout while the watchdog is still
+        # running; diagnostics must never interfere with shutdown.
+        pass
+
+
+def _windows_process_exists(pid: int) -> bool:
+    if os.name != "nt" or pid <= 0:
+        return True
+    try:
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        code = ctypes.c_ulong()
+        ok = bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code)))
+        kernel32.CloseHandle(handle)
+        return ok and code.value == 259  # STILL_ACTIVE
+    except Exception as exc:
+        lifecycle_log(f"父进程检查失败 pid={pid}: {exc}")
+        return True
+
+
+def _windows_process_name(pid: int) -> str:
+    if os.name != "nt" or pid <= 0:
+        return ""
+    try:
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return ""
+        buf = ctypes.create_unicode_buffer(1024)
+        size = ctypes.c_uint32(len(buf))
+        ok = kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size))
+        kernel32.CloseHandle(handle)
+        return Path(buf.value[: size.value]).name.lower() if ok else ""
+    except Exception:
+        return ""
+
+
+def _stop_active_job(reason: str) -> None:
+    with _lock:
+        job = _job
+    if not job or job.status != "running":
+        lifecycle_log(f"无需停止任务 reason={reason}")
+        return
+    lifecycle_log(f"请求停止任务 reason={reason} package={job.package}")
+    job.stop.set()
+    try:
+        if job.device:
+            killed = job.device.kill_monkey()
+            lifecycle_log(f"服务收尾 kill_monkey={killed}")
+    except Exception as exc:
+        lifecycle_log(f"服务收尾 kill_monkey 失败: {exc}")
+
+
+def _request_shutdown(reason: str) -> None:
+    if not _shutdown_requested.is_set():
+        lifecycle_log(f"收到关闭请求: {reason}")
+    _shutdown_requested.set()
+    server = _uvicorn_server
+    if server is not None:
+        server.should_exit = True
+    # Signal uvicorn first; the cleanup can involve an adb timeout and should
+    # not prevent the HTTP server from entering its shutdown phase.
+    _stop_active_job(reason)
+
+
+def _atexit_cleanup() -> None:
+    if not _shutdown_requested.is_set():
+        lifecycle_log("Python atexit 收尾")
+    _shutdown_requested.set()
+    _watchdog_stop.set()
+    _stop_active_job("Python atexit")
+
+
+atexit.register(_atexit_cleanup)
+
+
+def _install_shutdown_handlers() -> None:
+    """Handle Ctrl+C, Ctrl+Break and closing the Windows console window."""
+    for sig_name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            signal.signal(sig, lambda _signum, _frame, name=sig_name: _request_shutdown(name))
+
+    global _console_handler_ref
+    if os.name != "nt":
+        return
+    try:
+        handler_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_uint)
+
+        def console_handler(code: int) -> bool:
+            # CTRL_CLOSE_EVENT is 2. Returning True prevents abrupt process
+            # termination and lets uvicorn run its shutdown hooks.
+            if code in (0, 2, 5, 6):  # Ctrl-C, close, logoff, shutdown
+                _shutdown_requested.set()
+                return True
+            return False
+
+        _console_handler_ref = handler_type(console_handler)
+        if not ctypes.windll.kernel32.SetConsoleCtrlHandler(_console_handler_ref, True):
+            lifecycle_log("注册 Windows 控制台关闭处理器失败")
+        else:
+            lifecycle_log("已注册 Windows 控制台关闭处理器")
+    except Exception as exc:
+        lifecycle_log(f"注册 Windows 控制台关闭处理器异常: {exc}")
+
+
+def _start_shutdown_watchdog(server) -> threading.Thread:
+    parent_pid = os.getppid()
+    parent_name = _windows_process_name(parent_pid)
+    # Only infer a closed parent for shell-launched Windows sessions. An IDE
+    # or Explorer can remain alive after its console is closed.
+    watch_parent = os.name == "nt" and parent_name in {"cmd.exe", "powershell.exe", "pwsh.exe"}
+    lifecycle_log(f"启动监测 parent_pid={parent_pid} parent={parent_name or 'unknown'} watch_parent={watch_parent}")
+
+    def watch() -> None:
+        while not _watchdog_stop.wait(0.5):
+            if _shutdown_requested.is_set():
+                lifecycle_log("检测到待处理关闭事件，通知 uvicorn 退出")
+                server.should_exit = True
+                _stop_active_job("控制台关闭事件")
+                return
+            if watch_parent and not _windows_process_exists(parent_pid):
+                lifecycle_log(f"检测到父进程已退出 pid={parent_pid}，主动关闭服务")
+                _request_shutdown("父 CMD/PowerShell 已退出")
+                return
+
+    thread = threading.Thread(target=watch, name="shutdown-watchdog", daemon=True)
+    thread.start()
+    return thread
 
 
 class Job:
@@ -71,6 +228,7 @@ class Job:
         self.device: Optional[Device] = None
 
     def start(self) -> None:
+        lifecycle_log(f"任务线程启动 package={self.package} mode={self.mode}")
         self.thread.start()
 
     def log(self, message: str) -> None:
@@ -81,7 +239,12 @@ class Job:
                 self.logs = self.logs[-1500:]
             self._log_i += 1
             self._log_cv.notify_all()
-        print(f"[{item['t']}] {message}", flush=True)
+        try:
+            print(f"[{item['t']}] {message}", flush=True)
+        except Exception:
+            # A closed CMD may invalidate stdout before the worker has
+            # finished its final cleanup; the web log still has the entry.
+            pass
 
     def snapshot(self) -> dict[str, Any]:
         now = time.time()
@@ -225,6 +388,7 @@ class Job:
                 reporter.finalize(f"出错：{exc}")
             self.status = "error"
         finally:
+            lifecycle_log(f"任务线程收尾 status={self.status} stop={self.stop.is_set()}")
             if guard:
                 guard.set()
             if device:
@@ -432,10 +596,28 @@ def index() -> FileResponse:
 app.mount("/static", StaticFiles(directory=str(WEB)), name="static")
 
 
+@app.on_event("shutdown")
+async def on_app_shutdown() -> None:
+    """Stop active Android/ADB work before uvicorn releases the port."""
+    lifecycle_log("uvicorn shutdown hook 开始")
+    _watchdog_stop.set()
+    _stop_active_job("uvicorn shutdown")
+    with _lock:
+        job = _job
+    if job and job.thread.is_alive():
+        lifecycle_log("等待任务线程结束（最多 8 秒）")
+        job.thread.join(timeout=8)
+        lifecycle_log(f"任务线程 alive={job.thread.is_alive()} status={job.status}")
+    lifecycle_log("uvicorn shutdown hook 完成")
+
+
 def main() -> None:
+    global _uvicorn_server
     import uvicorn
 
     REPORTS.mkdir(parents=True, exist_ok=True)
+    _install_shutdown_handlers()
+    lifecycle_log("服务进程启动")
     print("测试台已启动： http://127.0.0.1:8765", flush=True)
     print(f"崩溃/ANR 文件目录： {REPORTS}", flush=True)
     print("请保持本窗口开着。关掉窗口服务就停。", flush=True)
@@ -447,8 +629,19 @@ def main() -> None:
         except Exception as exc:
             print(f"自动打开浏览器失败，请手动访问：{exc}", flush=True)
 
-    threading.Thread(target=open_browser, daemon=True).start()
-    uvicorn.run(app, host="127.0.0.1", port=8765, log_level="info")
+    threading.Thread(target=open_browser, name="open-browser", daemon=True).start()
+    config = uvicorn.Config(app, host="127.0.0.1", port=8765, log_level="info")
+    _uvicorn_server = uvicorn.Server(config)
+    _start_shutdown_watchdog(_uvicorn_server)
+    try:
+        _uvicorn_server.run()
+    except BaseException as exc:
+        lifecycle_log(f"uvicorn.run 异常: {type(exc).__name__}: {exc}")
+        raise
+    finally:
+        _watchdog_stop.set()
+        lifecycle_log(f"服务进程退出 should_exit={_uvicorn_server.should_exit}")
+        _uvicorn_server = None
 
 
 if __name__ == "__main__":
